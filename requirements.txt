@@ -1,0 +1,2 @@
+lunar-python==1.4.9
+ichingpy @ git+https://github.com/JinyangWang27/ichingpy.git@4eb8c0f7ba49fcd14d062be04a1bec8ba7554139

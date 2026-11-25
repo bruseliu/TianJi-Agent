@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.tools/
+/vendor/lunar-python/
+/vendor/ichingpy/
+/vendor/pi-classics-kb/
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+xwechat_files/
+.xwechat/

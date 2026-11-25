@@ -1,0 +1,3 @@
+[submodule "vendor/agent-wechat"]
+	path = vendor/agent-wechat
+	url = https://github.com/thisnick/agent-wechat.git
