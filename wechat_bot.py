@@ -7,13 +7,50 @@ import os
 import re
 import subprocess
 import sys
+import sqlite3
 from collections import deque
+from pathlib import Path
 
-from chat import answers, new_history
+from sessions import Sessions
+
+
+def welcome(room, sender, sessions, wx):
+    key = (room, sender)
+    if sessions.db.execute("SELECT 1 FROM welcomed WHERE room=? AND sender=?", key).fetchone():
+        return
+    group = room.endswith("@chatroom")
+    intro = "群里 @我，再发下面任意一句就能玩。" if group else "你好，我是天机。直接发下面任意一句就能玩。"
+    guide = (intro + "\n① 问卦：起卦 这次出游要留意什么？"
+             "\n② 排八字：帮我看八字，我是公历1995年6月3日上午9点在北京出生的，女。"
+             "\n③ 问典籍：《子平真诠》里的“大运”是什么意思？")
+    guide += ("\n想接着问，在群里再 @我就行。出生资料也可以私聊发。"
+              if group else "\n可以直接追问；发“解读列表”能找回以前的排盘和卦。")
+    token = hashlib.sha256(json.dumps(["welcome", *key]).encode()).hexdigest()
+    wx("messages", "send", room, "--text", guide, "--idempotency-key", token)
+    with sessions.db:
+        sessions.db.execute("INSERT OR IGNORE INTO welcomed VALUES (?,?)", key)
+
+
+def friend_added(data, sessions, wx):
+    if data.get("action") == "accept_request":
+        peer = data.get("contactId")
+    elif data.get("source") in ("remote_sync", "contact_sync") and data.get("requestId"):
+        request = json.loads(wx("contacts", "requests", "get", data["requestId"]))
+        if request.get("id") != data["requestId"] or request.get("isContact") is not True:
+            return
+        peer = request.get("peerId")
+    else:
+        return
+    if (isinstance(peer, str) and peer and peer != "filehelper"
+            and not peer.startswith("gh_") and not peer.endswith("@chatroom")):
+        welcome(peer, peer, sessions, wx)
 
 
 def handle(event, rooms, sessions, seen, wx):
     data = event.get("data", {})
+    if event.get("kind") == "friend_request.updated":
+        friend_added(data, sessions, wx)
+        return
     room = data.get("threadId")
     if (event.get("kind") != "message.committed" or data.get("origin") != "live"
             or not isinstance(room, str) or not room or data.get("direction") == "outgoing"):
@@ -28,9 +65,9 @@ def handle(event, rooms, sessions, seen, wx):
         return
     message = json.loads(wx("messages", "get", room, mid))
     mentions = message.get("mentions") or {}
-    sender = message.get("senderId")
+    sender = room if not group and message.get("type") == 10000 else message.get("senderId")
     if (message.get("id") != mid or message.get("threadId") != room
-            or message.get("direction") != "incoming" or message.get("type") != 1
+            or message.get("direction") != "incoming"
             or not sender):
         return
     body = (message.get("body") or "").strip()
@@ -47,15 +84,26 @@ def handle(event, rooms, sessions, seen, wx):
                 or peer.get("namespace") != "wechat" or peer.get("category") != "unknown"):
             return
         question = body
-    if not question:
+    msg_type = message.get("type")
+    if not group and msg_type == 10000:
+        if not any(phrase in body for phrase in ("现在可以开始聊天", "现在我们可以开始聊天", "通过了你的朋友验证")):
+            return
+    elif msg_type not in (1, 3, 34, 42, 43, 47, 48, 49, 62):
+        return
+    try:
+        welcome(room, sender, sessions, wx)
+    except (OSError, subprocess.SubprocessError):
+        if not question or msg_type != 1:
+            raise
+        print("玩法发送未完成，将在下次互动时重试", file=sys.stderr)
+    if not question or msg_type != 1 or (not group and body.rstrip("。！!") in (
+            "我通过了你的朋友验证请求，现在我们可以开始聊天了",
+            "你已添加了我，现在可以开始聊天了")):
         return
     if question.startswith("起卦"):
         question = "/起卦 " + question[2:].strip()
     seen.append((room, mid))
-    key = (room, sender)
-    if key not in sessions:
-        sessions[key] = new_history()
-    for index, reply in enumerate(answers(sessions[key], question)):
+    for index, reply in enumerate(sessions.replies(room, sender, question)):
         token = hashlib.sha256(f"{room}:{mid}:{index}".encode()).hexdigest()
         wx("messages", "send", room, "--text", reply,
            "--idempotency-key", token)
@@ -78,14 +126,18 @@ def main():
     def wx(*arguments):
         return subprocess.check_output([args.wx, "--json", *arguments], text=True, timeout=60)
 
-    sessions, seen = {}, deque(maxlen=4096)
+    account = os.environ.get("AGENT_WECHAT_ACCOUNT") or "default"
+    account_key = hashlib.sha256(account.encode()).hexdigest()[:24]
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    sessions = Sessions(state / "tianji-agent" / account_key / "readings.sqlite3")
+    seen = deque(maxlen=4096)
     with subprocess.Popen([args.wx, "--json", "events", "watch"], text=True,
                           stdout=subprocess.PIPE) as watcher:
         try:
             for line in watcher.stdout:
                 try:
                     handle(json.loads(line), rooms, sessions, seen, wx)
-                except (ValueError, OSError, subprocess.SubprocessError) as error:
+                except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
                     print(f"微信消息处理失败（{type(error).__name__}）", file=sys.stderr)
             if watcher.wait():
                 raise SystemExit("wx 事件监听已中断，请检查微信连接")

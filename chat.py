@@ -31,9 +31,13 @@ TOOLS = [
 ]
 
 
-def completion(messages):
+def completion(messages, *, routing=False):
     payload = {"model": os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
-               "messages": messages, "tools": TOOLS, "thinking": {"type": "disabled"}}
+               "messages": messages, "thinking": {"type": "disabled"}}
+    if routing:
+        payload["response_format"] = {"type": "json_object"}
+    else:
+        payload["tools"] = TOOLS
     request = Request("https://api.deepseek.com/chat/completions",
                       data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json",
