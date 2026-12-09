@@ -5,6 +5,7 @@ __pycache__/
 /vendor/ichingpy/
 /vendor/pi-classics-kb/
 /vendor/kanxiang/
+/vendor/mediapipe/
 .env
 .env.*
 *.env

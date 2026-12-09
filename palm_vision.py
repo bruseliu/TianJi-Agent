@@ -1,6 +1,7 @@
 """轻量手掌图像预处理：手掌检测、掌心裁剪、CLAHE 掌纹增强与压缩编码。"""
 
 import base64
+import math
 import os
 from pathlib import Path
 
@@ -10,6 +11,72 @@ MIN_SHARPNESS = 12.0
 JPEG_QUALITY = 88
 MAX_RAW_BYTES = 10 * 1024 * 1024
 DEFAULT_TASK_MODEL = Path(__file__).resolve().parent / "vendor/mediapipe/hand_landmarker.task"
+
+
+def _dist(a, b, w, h):
+    return math.hypot((a.x - b.x) * w, (a.y - b.y) * h)
+
+
+def _measure_hand(landmarks, w, h):
+    palm_len = _dist(landmarks[0], landmarks[9], w, h)
+    palm_width = _dist(landmarks[5], landmarks[17], w, h)
+    index_len = _dist(landmarks[5], landmarks[8], w, h)
+    middle_len = _dist(landmarks[9], landmarks[12], w, h)
+    ring_len = _dist(landmarks[13], landmarks[16], w, h)
+    pinky_len = _dist(landmarks[17], landmarks[20], w, h)
+    thumb_len = _dist(landmarks[2], landmarks[4], w, h)
+    if palm_len <= 1 or ring_len <= 1:
+        return ""
+
+    palm_ratio = palm_width / palm_len
+    finger_ratio = middle_len / palm_len
+    index_ring = index_len / ring_len
+    pinky_ring = pinky_len / ring_len
+    thumb_palm = thumb_len / palm_len
+
+    # dist(5, 17) 为食指根到小指根骨点间距（不含外侧掌肉），正常人手比值通常在 0.52~0.62
+    palm_desc = (
+        "手掌偏窄长" if palm_ratio < 0.52
+        else "手掌偏宽方" if palm_ratio >= 0.62
+        else "手掌宽长较匀称"
+    )
+    finger_desc = (
+        "手指偏修长" if finger_ratio >= 0.87
+        else "手指偏短实（掌长明显大于指长）" if finger_ratio <= 0.77
+        else "指掌长度比例适中"
+    )
+    ir_desc = (
+        "食指长于无名指" if index_ring >= 1.03
+        else "无名指长于食指" if index_ring <= 0.97
+        else "食指与无名指接近等长"
+    )
+    pinky_desc = (
+        "小指偏长" if pinky_ring >= 0.82
+        else "小指偏短" if pinky_ring <= 0.72
+        else "小指长度适中"
+    )
+    thumb_desc = (
+        "拇指偏长" if thumb_palm >= 0.62
+        else "拇指偏短巧" if thumb_palm <= 0.50
+        else "拇指比例适中"
+    )
+    if palm_ratio < 0.52 and finger_ratio >= 0.86:
+        archetype_hint = "几何上偏向锥形手或精神手（窄掌修长指）"
+    elif palm_ratio < 0.52:
+        archetype_hint = "几何上偏向锥形手或细长圆形手"
+    elif palm_ratio >= 0.62 and finger_ratio <= 0.78:
+        archetype_hint = "几何上偏向原始手或方形手（宽掌短指型）"
+    elif palm_ratio >= 0.62:
+        archetype_hint = "几何上偏向宽方形手或厚实圆形手"
+    else:
+        archetype_hint = "几何比例匀称，请结合指尖方圆、骨节明显度与掌肉厚薄在方形手/圆形手/锥形手中具体区分"
+
+    return (
+        f"掌宽/掌长={palm_ratio:.2f}（{palm_desc}）；"
+        f"中指/掌长={finger_ratio:.2f}（{finger_desc}）；"
+        f"食指/无名指={index_ring:.2f}（{ir_desc}）；"
+        f"{pinky_desc}；{thumb_desc}；{archetype_hint}"
+    )
 
 
 def _detect_mime(raw_bytes):
@@ -60,9 +127,12 @@ def _detect_hand(rgb):
             num_hands=1,
             min_hand_detection_confidence=0.5,
         )
-        with mp_vision.HandLandmarker.create_from_options(options) as landmarker:
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-            result = landmarker.detect(mp_image)
+        try:
+            with mp_vision.HandLandmarker.create_from_options(options) as landmarker:
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                result = landmarker.detect(mp_image)
+        except OSError:
+            return None
         if not result.hand_landmarks:
             raise ValueError("未检测到清晰的手掌，请在自然光下摊平手掌、正对掌心重新拍摄后发送。")
         landmarks = result.hand_landmarks[0]
@@ -82,7 +152,8 @@ def _detect_hand(rgb):
     top = max(0, int(y1 - pad_y))
     right = min(w, int(x2 + pad_x))
     bottom = min(h, int(y2 + pad_y))
-    return (left, top, right, bottom), handedness
+    metrics = _measure_hand(landmarks, w, h)
+    return (left, top, right, bottom), handedness, metrics
 
 
 def _enhance_palm(bgr, cv2):
@@ -129,9 +200,10 @@ def prepare_palm_image(path):
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     detected = _detect_hand(rgb)
     handedness = ""
+    metrics = ""
     cropped = False
     if detected is not None:
-        (left, top, right, bottom), handedness = detected
+        (left, top, right, bottom), handedness, metrics = detected
         if right - left >= MIN_SIDE and bottom - top >= MIN_SIDE:
             bgr = bgr[top:bottom, left:right]
             cropped = True
@@ -163,5 +235,6 @@ def prepare_palm_image(path):
         "宽": ew,
         "高": eh,
         "已定位手掌": cropped,
+        "几何测量": metrics,
     }
     return f"data:image/jpeg;base64,{b64}", meta
