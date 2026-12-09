@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from chart import birth_chart
 from classics import get_section, list_chapters
 from oracle import cast_reading
+from palmistry import get_palm_section, list_sections
 
 
 def tool(name, description, properties, required):
@@ -28,11 +29,15 @@ TOOLS = [
          chart_fields, [key for key in chart_fields if key != "leap"]),
     tool("get_section", "读取《子平真诠》指定篇章的原文。",
          {"chapter": {"type": "string", "enum": list_chapters()}}, ["chapter"]),
+    tool("get_palm_section", "读取手相参考知识库指定分节。",
+         {"section": {"type": "string", "enum": list_sections()}}, ["section"]),
 ]
 
 
-def completion(messages, *, routing=False):
-    payload = {"model": os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
+def completion(messages, *, routing=False, vision=False):
+    model = ((os.getenv("DEEPSEEK_VISION_MODEL") if vision else None)
+             or os.getenv("DEEPSEEK_MODEL") or "deepseek-flash")
+    payload = {"model": model,
                "messages": messages, "thinking": {"type": "disabled"}}
     if routing:
         payload["response_format"] = {"type": "json_object"}
@@ -49,11 +54,41 @@ def completion(messages, *, routing=False):
     return choice["message"]
 
 
-def respond(history, question, send=completion):
-    messages = history + [{"role": "user", "content": question}]
+def palm_prompt(note="", meta=None):
+    info = []
+    if meta and meta.get("手别"):
+        info.append(f"检测手别：{meta['手别']}")
+    if note:
+        info.append(f"用户关注：{note}")
+    detail = "；".join(info)
+    request = (
+        "请根据这张手掌照片做手相文化解读，语气像一位温和、实在、懂传统文化的老师在聊天，不要写成生硬的体检报告。"
+        "只有整张图严重模糊到连手型和三大主线都完全辨认不出时，才请用户重拍。"
+        "只要能看清手型和主要掌纹，就紧扣用户关心的话题，围绕清晰可见的特征（手型、指形、生命线、智慧线、感情线、掌丘等）给出完整、连贯、有生活画面感的白话解读。"
+        "遇到用户关心但画面里偏浅或略受反光影响的纹路（如命运线、太阳线等），不要生硬地说“看不清、不作判断”，也不要单列一长串“看不清清单”；"
+        "而是自然带过光线或纹路偏浅的情况，同时结合已看清的手型、主线，以及该纹路偏浅在传统手相里的常见倾向，给出一个大致、有分寸的方向性判断。"
+        "调用 get_palm_section 查阅1至3个最相关的手相参考分节，把参考要点自然融入白话解读中，不必生硬单列“典籍对照”板块。"
+        "如果补拍一张特写能让解读更细，在结尾用一两句轻松自然的话提醒即可。"
+    )
+    if detail:
+        request = f"{request}\n补充信息：{detail}"
+    stored = f"[手掌照片]{('（' + detail + '）') if detail else ''} 请解读这张手相。"
+    return request, stored
+
+
+def respond(history, question, send=completion, *, image_url=None, stored_question=None):
+    user_index = len(history)
+    if image_url:
+        user_msg = {"role": "user", "content": [
+            {"type": "text", "text": question},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]}
+    else:
+        user_msg = {"role": "user", "content": question}
+    messages = history + [user_msg]
     sources = {}
     for _ in range(8):
-        message = send(messages)
+        message = completion(messages, vision=True) if (image_url and send is completion) else send(messages)
         messages.append(message)
         if not message.get("tool_calls"):
             answer = message.get("content")
@@ -61,7 +96,9 @@ def respond(history, question, send=completion):
                 raise ValueError("模型返回空回答")
             if sources:
                 answer += "\n\n本轮查阅原文\n" + "\n".join(
-                    f"- 《子平真诠》[{chapter}]({url})" for chapter, url in sources.items())
+                    f"- {label}({url})" for label, url in sources.items())
+            if image_url:
+                messages[user_index] = {"role": "user", "content": stored_question or question}
             history[:] = messages
             return answer
         for call in message["tool_calls"]:
@@ -72,7 +109,10 @@ def respond(history, question, send=completion):
                     result = birth_chart(**args)
                 elif fn["name"] == "get_section":
                     result = get_section(args["chapter"], "原文")
-                    sources[result["章节"]] = result["出处"]
+                    sources[f"《子平真诠》[{result['章节']}]"] = result["出处"]
+                elif fn["name"] == "get_palm_section":
+                    result = get_palm_section(args["section"])
+                    sources[f"手相参考规则[{result['章节']}]"] = result["出处"]
                 else:
                     raise ValueError("未知工具")
             except Exception as error:
@@ -94,6 +134,9 @@ def new_history():
                 "举生活例子时写清是假设，别替用户编经历。典籍短引放在白话回答之后，保留原句，"
                 "再说明它支持哪一点。用户明确想看专业推导时才展开术语和推算过程。"
                 "八字典籍问题从工具目录选1至3篇，每轮调用 get_section 读原文再解释。"
+                "手相问题或看手相照片时，以清晰可见的手型、指形和主线为主体，用自然温润的日常中文整体解读；"
+                "若个别次要纹路偏浅或略受光线影响，顺口说明并结合整体给出大致方向性判断，不机械罗列“看不清清单”，也不凭空编造奇特纹路；"
+                "每轮从工具目录选1至3节调用 get_palm_section 查手相参考规则并自然融入解读，不做医疗诊断或宿命断言。"
                 "周易问事请用户输入 /起卦 加所问事项。已有本地卦盘时，沿用最近一卦和所附卦爻辞，"
                 "结合所问事项逐条解释动爻，无动爻侧重本卦卦辞。解卦无需生辰，不调用八字工具。"
                 "区分逐字引文和解读。出处链接由程序附上。无依据就说明，勿断言未来事件。"}]
@@ -101,6 +144,18 @@ def new_history():
 
 def answers(history, question):
     command, *arguments = question.split(maxsplit=1) or [""]
+    if command == "/看手相":
+        if not arguments:
+            yield ("用法：/看手相 图片路径 [想问的问题]")
+            return
+        from palm_vision import prepare_palm_image
+        parts = arguments[0].split(maxsplit=1)
+        image_path = parts[0]
+        note = parts[1].strip() if len(parts) > 1 else ""
+        image_url, meta = prepare_palm_image(image_path)
+        prompt, stored = palm_prompt(note, meta)
+        yield respond(history, prompt, image_url=image_url, stored_question=stored)
+        return
     if command == "/起卦":
         if not arguments:
             yield ("用法：/起卦 所问事项；手摇可在末尾加 | 9 7 7 7 7 7")

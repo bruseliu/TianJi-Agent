@@ -6,12 +6,13 @@
 
 ```bash
 bash setup-classics.sh
+bash setup-palmistry.sh
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m unittest test_chart
+.venv/bin/python -m unittest test_chart test_palmistry
 ```
 
-首次安装需要联网。典籍脚本按固定提交获取 47 篇及上游许可，校验清单通过后再次运行可离线完成。来源与使用范围见 [第三方项目说明](THIRD_PARTY_NOTICES.md)。
+首次安装需要联网。典籍脚本按固定提交获取《子平真诠》47 篇，手相脚本按固定提交获取 `tenpai-ai/kanxiang` 手相参考规则及各自上游许可，校验清单通过后再次运行可离线完成。来源与使用范围见 [第三方项目说明](THIRD_PARTY_NOTICES.md)。
 
 ## 微信群
 
@@ -26,8 +27,8 @@ python3.12 -m venv .venv
 ```bash
 mkdir -p .tools/agent-wechat
 ( set -eu; cd .tools/agent-wechat
-  curl -fL -o wx.download https://github.com/thisnick/agent-wechat/releases/download/v3.0.0-beta.5/wx-v3.0.0-beta.5-linux-x64-gnu
-  echo '810461f5d30162e6c28de72d9c91f1e81f14e8742c4b702c76e785dc2cf81d57  wx.download' | sha256sum -c -
+  curl -fL -o wx.download https://github.com/thisnick/agent-wechat/releases/download/v3.2.1/wx-v3.2.1-linux-x64-gnu
+  echo 'be7f8f8d0951fee773afd96c132201dc6e757654d2fd881a0ae7b501aad2b819  wx.download' | sha256sum -c -
   chmod 755 wx.download
   mv wx.download wx
 )
@@ -49,6 +50,10 @@ AGENT_WECHAT_ACCOUNT=tianji .venv/bin/python wechat_bot.py '第一个群ID@chatr
 
 私聊历史以 SQLite 存放在运行用户的 `$XDG_STATE_HOME/tianji-agent/` 下，未配置时使用 `~/.local/state/tianji-agent/`。账号按 `AGENT_WECHAT_ACCOUNT` 分开，请保持启动账号和状态目录一致。私聊自然语言分流会将当前问题和该联系人的记录索引发送给 DeepSeek，解读时仅使用选中的记录。
 
+私聊按轮写入，解读满 10 轮时后台把最早 4 轮并入摘要，通常留下最近 6 轮。近期历史超过约 16 KB 时提前处理。后台有独立的数据库连接，生成摘要时可继续提问；摘要中断后会重试。30 天前的原话只有在已被摘要覆盖后才会清除。原始命盘、卦盘、引用篇章和出处随解读保留。普通闲聊最多保留最近 6 轮，24 小时无互动后清除。发送“删除解读 2”可删除本人编号 2 的解读和摘要。单独保存的本人命盘通过“删除我的命盘”清除。
+
+首次运行会将旧版私聊历史迁移到逐轮记录。旧数据未记录消息时间，保留期从迁移当天算起。
+
 ## 命令行对话
 
 在项目根目录用 Bash 启动 DeepSeek 对话。密钥输入时隐藏。
@@ -65,3 +70,9 @@ export DEEPSEEK_API_KEY
 在对话中输入 `/起卦 这次合作要留意什么？` 可模拟投三枚铜钱六次。若自行投掷，约定正面记 2、反面记 3，每次三枚相加，第一次为初爻。例如输入 `/起卦 这次合作要留意什么？ | 9 7 7 7 7 7`。6 为老阴、7 为少阳、8 为少阴、9 为老阳。
 
 卦盘在解读请求前显示并保存在本次会话中。直接追问可沿用该卦；显式再次使用 `/起卦` 会建立新卦。引文来自 [ichingpy 的固定版本](https://github.com/JinyangWang27/ichingpy/blob/4eb8c0f7ba49fcd14d062be04a1bec8ba7554139/src/ichingpy/data/iching_zh.json)。
+
+## 手相看图
+
+* **微信群聊与私聊**：先发送 `@天机 看手相`（私聊也可直接发 `看手相`，可附带关注方向如 `@天机 看手相 事业`），再在 10 分钟内发送清晰手掌照片。程序通过 `wx messages media` 拉取图片、在本地完成手掌裁剪与掌纹增强后发给 `deepseek-flash` 解读，处理完成后立即删除临时原图，历史记录中不保留图片 Base64。
+* **命令行测试**：在 `chat.py` 中输入 `/看手相 /path/to/palm.jpg 帮我看看事业`。
+* 如通过 `DEEPSEEK_MODEL` 切换了纯文本模型，可单独设置 `DEEPSEEK_VISION_MODEL=deepseek-flash` 专供看图使用。

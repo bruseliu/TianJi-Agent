@@ -1,11 +1,13 @@
 """微信短期群聊与按联系人隔离的私聊解读。"""
 
 import json
-import sqlite3
+import private_memory as memory
 import time
 from pathlib import Path
 
-from chat import answers, completion, new_history
+from chat import answers, completion, new_history, palm_prompt, respond as chat_respond
+
+PALM_WAIT_SECONDS = 600
 
 
 def encode(value):
@@ -17,7 +19,7 @@ def route(question, records, active):
         "你只做私聊话题分流。输入是 JSON 数据。输出 JSON 对象，字段 action, id, subject, title。"
         "action 可选 continue（当前话题追问或补充资料）, chart（新排盘）, "
         "oracle（明确要求另起一卦）, resume（回到指定旧记录）, choose（多个旧记录匹配）, "
-        "self（切回本人命盘）。普通聊天用 continue。id 仅在 resume 时填写整数编号。"
+        "self（切回本人命盘）。与当前解读无关的闲聊用 chat，已有闲聊继续用 continue。id 仅在 resume 时填写整数编号。"
         "subject 仅指新排盘当事人，明确是本人填 本人，明确替人排盘填关系如 朋友，否则留空。"
         "title 是不超过20字的主题，勿含出生资料。换人、提供另一人的生日、要求重新排盘都用 chart，"
         "补全当前排盘的信息或更正同一生日用 continue。首次只提供出生信息用 chart。"
@@ -30,19 +32,18 @@ def route(question, records, active):
                       {"role": "user", "content": encode(request)}], routing=True)
     decision = json.loads(msg["content"])
     if not isinstance(decision, dict) or decision.get("action") not in {
-        "continue", "chart", "oracle", "resume", "choose", "self"
+        "continue", "chart", "oracle", "resume", "choose", "self", "chat"
     }:
         raise ValueError("无法判断解读话题")
     return decision
 
 
 class Sessions:
-    def __init__(self, path, *, respond=answers, classify=route, clock=time.monotonic):
+    def __init__(self, path, *, respond=answers, palm_respond=chat_respond, classify=route, clock=time.monotonic):
         path = Path(path).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.touch(mode=0o600, exist_ok=True)
-        self.db = sqlite3.connect(path)
-        self.db.row_factory = sqlite3.Row
+        self.db = memory.connect(path)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS readings (
                 owner TEXT, id INTEGER, kind TEXT, subject TEXT, title TEXT, history TEXT,
@@ -52,10 +53,66 @@ class Sessions:
             CREATE TABLE IF NOT EXISTS contacts (
                 owner TEXT PRIMARY KEY, active INTEGER, profile TEXT);
         """)
+        memory.install(self.db)
         self.groups = {}
+        self.pending_palm = {}
         self.respond = respond
+        self.palm_respond = palm_respond
         self.classify = classify
         self.clock = clock
+
+    def _prune_pending_palm(self):
+        now = self.clock()
+        for key, (expires, _) in list(self.pending_palm.items()):
+            if now >= expires:
+                del self.pending_palm[key]
+
+    def start_palm(self, room, sender, note=""):
+        self._prune_pending_palm()
+        self.pending_palm[(room, sender)] = (self.clock() + PALM_WAIT_SECONDS, note.strip())
+        return ("请直接发一张清晰的手掌照片（自然光下摊平手掌、正对掌心，10 分钟内发送即可）。"
+                "照片仅用于本次分析，处理后不会保留原图。")
+
+    def has_pending_palm(self, room, sender):
+        self._prune_pending_palm()
+        return (room, sender) in self.pending_palm
+
+    def pop_pending_palm(self, room, sender):
+        self._prune_pending_palm()
+        entry = self.pending_palm.pop((room, sender), None)
+        return entry[1] if entry else None
+
+    def palm_replies(self, room, sender, image_url, meta=None, note=""):
+        now = self.clock()
+        for key, (last, _) in list(self.groups.items()):
+            if now - last >= 86400:
+                del self.groups[key]
+        prompt, stored = palm_prompt(note, meta)
+        if room.endswith("@chatroom"):
+            key = (room, sender)
+            entry = self.groups.get(key)
+            history = entry[1] if entry else new_history()
+            self.groups[key] = (now, history)
+            yield self.palm_respond(history, prompt, image_url=image_url, stored_question=stored)
+            return
+        db = self.db
+        owner = sender
+        with db:
+            db.execute("INSERT OR IGNORE INTO contacts(owner) VALUES (?)", (owner,))
+        ids = [row["id"] for row in db.execute("SELECT id FROM readings WHERE owner=?", (owner,))]
+        active = max(ids, default=0) + 1
+        title = (note.strip() or "手相解读")[:40]
+        history = new_history()
+        reply = self.palm_respond(history, prompt, image_url=image_url, stored_question=stored)
+        delta = history[1:]
+        if delta:
+            with db:
+                db.execute("""INSERT INTO readings(owner,id,kind,subject,title) VALUES(?,?,?,?,?)
+                              ON CONFLICT(owner,id) DO UPDATE SET subject=excluded.subject""",
+                           (owner, active, "palm", "", title))
+                memory.append(db, (owner, active), delta, int(time.time()))
+                db.execute("UPDATE contacts SET active=? WHERE owner=?", (active, owner))
+        yield reply
 
     def replies(self, room, sender, question):
         now = self.clock()
@@ -68,6 +125,7 @@ class Sessions:
         key = (room, sender)
         if question in ("结束会话", "重新开始"):
             self.groups.pop(key, None)
+            self.pending_palm.pop(key, None)
             yield "已结束这段群聊。下次提问会重新开始。"
             return
         entry = self.groups.get(key)
@@ -78,6 +136,8 @@ class Sessions:
     def private(self, owner, question):
         db = self.db
         with db:
+            db.execute("DELETE FROM readings WHERE owner=? AND kind='chat' AND updated<=?",
+                       (owner, int(time.time())-memory.DAY))
             db.execute("INSERT OR IGNORE INTO contacts(owner) VALUES (?)", (owner,))
         contact = db.execute("SELECT * FROM contacts WHERE owner=?", (owner,)).fetchone()
         records = [dict(row) for row in db.execute(
@@ -86,6 +146,17 @@ class Sessions:
         listing = "\n".join(f'#{r["id"]} {r["subject"]} {r["title"]}'.strip() for r in records)
         active = contact["active"]
         record = by_id.get(active)
+        if question.startswith("删除解读"):
+            raw = question.removeprefix("删除解读").strip().lstrip("#")
+            target = next((i for i in by_id if str(i) == raw), None)
+            if target is None:
+                yield "请发“删除解读 编号”，可以先发“解读列表”查看。"
+                return
+            with db:
+                db.execute("DELETE FROM readings WHERE owner=? AND id=?", (owner,target))
+                db.execute("UPDATE contacts SET active=NULL WHERE owner=? AND active=?", (owner,target))
+            yield f"已删除解读 #{target}。"
+            return
         if question in ("解读列表", "我的解读"):
             yield listing or "还没有解读记录。"
             return
@@ -102,15 +173,11 @@ class Sessions:
         if question == "保存为我的命盘":
             chart = None
             if record and record["kind"] == "chart" and record["subject"] == "本人":
-                for msg in reversed(self.history(owner, active)):
-                    if msg["role"] == "tool":
-                        result = json.loads(msg["content"])
-                        if "四柱" in result:
-                            chart = result
-                            break
+                chart = db.execute("SELECT chart FROM readings WHERE owner=? AND id=?",
+                                   (owner,active)).fetchone()["chart"]
             if chart:
                 with db:
-                    db.execute("UPDATE contacts SET profile=? WHERE owner=?", (encode(chart), owner))
+                    db.execute("UPDATE contacts SET profile=? WHERE owner=?", (chart, owner))
                 yield "已保存为你的本人命盘。"
             else:
                 yield "请先打开或完成一条明确给你本人排盘的解读，再发送“保存为我的命盘”。"
@@ -146,7 +213,7 @@ class Sessions:
                 record = None
             action = "continue" if record else "chart"
             subject, title = "本人", "本人命盘"
-        fresh = record is None or action in ("chart", "oracle")
+        fresh = record is None or action in ("chart", "oracle", "chat")
         if fresh:
             active = max(by_id, default=0) + 1
             kind = action if action in ("chart", "oracle") else "chat"
@@ -164,11 +231,25 @@ class Sessions:
         if kind == "oracle" and fresh and not question.startswith("/起卦"):
             question = "/起卦 " + question
 
+        offset = 1 if fresh else len(history)
+        seq = None
+
         def persist():
+            nonlocal offset, seq
+            delta = history[offset:]
+            if not delta:
+                return
             with db:
-                db.execute("INSERT OR REPLACE INTO readings VALUES (?,?,?,?,?,?)",
-                           (owner, active, kind, subject, title, encode(history)))
+                db.execute("""INSERT INTO readings(owner,id,kind,subject,title) VALUES(?,?,?,?,?)
+                              ON CONFLICT(owner,id) DO UPDATE SET subject=excluded.subject""",
+                           (owner, active, kind, subject, title))
+                seq = memory.append(db, (owner,active), delta, int(time.time()), seq)
+                if kind == "chat":
+                    db.execute("""DELETE FROM turns WHERE owner=? AND reading=? AND seq NOT IN
+                                  (SELECT seq FROM turns WHERE owner=? AND reading=? ORDER BY seq DESC LIMIT 6)""",
+                               (owner,active,owner,active))
                 db.execute("UPDATE contacts SET active=? WHERE owner=?", (active, owner))
+            offset = len(history)
 
         if kind == "chart" and not subject:
             reply = "这次是给你自己看，还是帮别人看？"
@@ -181,5 +262,4 @@ class Sessions:
             yield reply
 
     def history(self, owner, rid):
-        row = self.db.execute("SELECT history FROM readings WHERE owner=? AND id=?", (owner, rid)).fetchone()
-        return json.loads(row["history"])
+        return memory.history(self.db, (owner,rid))
