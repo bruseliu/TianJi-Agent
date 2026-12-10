@@ -71,8 +71,11 @@ export DEEPSEEK_API_KEY
 
 卦盘在解读请求前显示并保存在本次会话中。直接追问可沿用该卦；显式再次使用 `/起卦` 会建立新卦。引文来自 [ichingpy 的固定版本](https://github.com/JinyangWang27/ichingpy/blob/4eb8c0f7ba49fcd14d062be04a1bec8ba7554139/src/ichingpy/data/iching_zh.json)。
 
-## 手相看图
+## 手相与面相看图
 
-* **微信群聊与私聊**：先发送 `@天机 看手相`（私聊也可直接发 `看手相`，可附带关注方向如 `@天机 看手相 事业`），再在 10 分钟内发送清晰手掌照片。程序通过 `wx messages media` 拉取图片、在本地完成手掌裁剪与掌纹增强后发给 `deepseek-flash` 解读，处理完成后立即删除临时原图，历史记录中不保留图片 Base64。
-* **命令行测试**：在 `chat.py` 中输入 `/看手相 /path/to/palm.jpg 帮我看看事业`。
+* **微信群聊与私聊**：
+  * **两步触发**：先发送 `@天机 看手相` 或 `@天机 看面相`（私聊也可直接发 `看手相` / `看面相`，可附带关注方向如 `看面相 事业`），再在 10 分钟内发送清晰手掌照或正面照。
+  * **一步引用**：先发照片，再引用该照片发送 `@天机 看手相` 或 `@天机 看面相`，即可直接解读。
+  * 程序通过 `wx messages media` 拉取图片、在本地完成裁剪与比例测量后发给 `deepseek-flash` 解读，处理完成后立即删除临时原图，历史记录中不保留图片 Base64。
+* **命令行测试**：在 `chat.py` 中输入 `/看手相 /path/to/palm.jpg 事业` 或 `/看面相 /path/to/face.jpg 感情`。
 * 如通过 `DEEPSEEK_MODEL` 切换了纯文本模型，可单独设置 `DEEPSEEK_VISION_MODEL=deepseek-flash` 专供看图使用。

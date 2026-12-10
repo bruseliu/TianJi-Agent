@@ -5,7 +5,7 @@ import private_memory as memory
 import time
 from pathlib import Path
 
-from chat import answers, completion, new_history, palm_prompt, respond as chat_respond
+from chat import answers, completion, face_prompt, new_history, palm_prompt, respond as chat_respond
 
 PALM_WAIT_SECONDS = 600
 
@@ -56,6 +56,7 @@ class Sessions:
         memory.install(self.db)
         self.groups = {}
         self.pending_palm = {}
+        self.pending_face = {}
         self.respond = respond
         self.palm_respond = palm_respond
         self.classify = classify
@@ -63,12 +64,14 @@ class Sessions:
 
     def _prune_pending_palm(self):
         now = self.clock()
-        for key, (expires, _) in list(self.pending_palm.items()):
-            if now >= expires:
-                del self.pending_palm[key]
+        for store in (self.pending_palm, self.pending_face):
+            for key, (expires, _) in list(store.items()):
+                if now >= expires:
+                    del store[key]
 
     def start_palm(self, room, sender, note=""):
         self._prune_pending_palm()
+        self.pending_face.pop((room, sender), None)
         self.pending_palm[(room, sender)] = (self.clock() + PALM_WAIT_SECONDS, note.strip())
         return ("请直接发一张清晰的手掌照片（自然光下摊平手掌、正对掌心，10 分钟内发送即可）。"
                 "照片仅用于本次分析，处理后不会保留原图。")
@@ -82,12 +85,27 @@ class Sessions:
         entry = self.pending_palm.pop((room, sender), None)
         return entry[1] if entry else None
 
-    def palm_replies(self, room, sender, image_url, meta=None, note=""):
+    def start_face(self, room, sender, note=""):
+        self._prune_pending_palm()
+        self.pending_palm.pop((room, sender), None)
+        self.pending_face[(room, sender)] = (self.clock() + PALM_WAIT_SECONDS, note.strip())
+        return ("请直接发一张自然光下的清晰正面照片（尽量不戴墨镜、少美颜，10 分钟内发送即可）。"
+                "照片仅用于本次分析，处理后不会保留原图。")
+
+    def has_pending_face(self, room, sender):
+        self._prune_pending_palm()
+        return (room, sender) in self.pending_face
+
+    def pop_pending_face(self, room, sender):
+        self._prune_pending_palm()
+        entry = self.pending_face.pop((room, sender), None)
+        return entry[1] if entry else None
+
+    def _vision_replies(self, room, sender, image_url, prompt, stored, *, kind, default_title, note=""):
         now = self.clock()
         for key, (last, _) in list(self.groups.items()):
             if now - last >= 86400:
                 del self.groups[key]
-        prompt, stored = palm_prompt(note, meta)
         if room.endswith("@chatroom"):
             key = (room, sender)
             entry = self.groups.get(key)
@@ -101,7 +119,7 @@ class Sessions:
             db.execute("INSERT OR IGNORE INTO contacts(owner) VALUES (?)", (owner,))
         ids = [row["id"] for row in db.execute("SELECT id FROM readings WHERE owner=?", (owner,))]
         active = max(ids, default=0) + 1
-        title = (note.strip() or "手相解读")[:40]
+        title = (note.strip() or default_title)[:40]
         history = new_history()
         reply = self.palm_respond(history, prompt, image_url=image_url, stored_question=stored)
         delta = history[1:]
@@ -109,10 +127,24 @@ class Sessions:
             with db:
                 db.execute("""INSERT INTO readings(owner,id,kind,subject,title) VALUES(?,?,?,?,?)
                               ON CONFLICT(owner,id) DO UPDATE SET subject=excluded.subject""",
-                           (owner, active, "palm", "", title))
+                           (owner, active, kind, "", title))
                 memory.append(db, (owner, active), delta, int(time.time()))
                 db.execute("UPDATE contacts SET active=? WHERE owner=?", (active, owner))
         yield reply
+
+    def palm_replies(self, room, sender, image_url, meta=None, note=""):
+        prompt, stored = palm_prompt(note, meta)
+        yield from self._vision_replies(
+            room, sender, image_url, prompt, stored,
+            kind="palm", default_title="手相解读", note=note,
+        )
+
+    def face_replies(self, room, sender, image_url, meta=None, note=""):
+        prompt, stored = face_prompt(note, meta)
+        yield from self._vision_replies(
+            room, sender, image_url, prompt, stored,
+            kind="face", default_title="面相解读", note=note,
+        )
 
     def replies(self, room, sender, question):
         now = self.clock()
@@ -126,6 +158,7 @@ class Sessions:
         if question in ("结束会话", "重新开始"):
             self.groups.pop(key, None)
             self.pending_palm.pop(key, None)
+            self.pending_face.pop(key, None)
             yield "已结束这段群聊。下次提问会重新开始。"
             return
         entry = self.groups.get(key)

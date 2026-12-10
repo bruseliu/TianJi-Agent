@@ -11,6 +11,7 @@ from chart import birth_chart
 from classics import get_section, list_chapters
 from oracle import cast_reading
 from palmistry import get_palm_section, list_sections
+from physiognomy import get_face_section, list_face_sections
 
 
 def tool(name, description, properties, required):
@@ -31,6 +32,8 @@ TOOLS = [
          {"chapter": {"type": "string", "enum": list_chapters()}}, ["chapter"]),
     tool("get_palm_section", "读取手相参考知识库指定分节。",
          {"section": {"type": "string", "enum": list_sections()}}, ["section"]),
+    tool("get_face_section", "读取面相参考知识库指定分节。",
+         {"section": {"type": "string", "enum": list_face_sections()}}, ["section"]),
 ]
 
 
@@ -78,6 +81,28 @@ def palm_prompt(note="", meta=None):
     return request, stored
 
 
+def face_prompt(note="", meta=None):
+    info = []
+    if meta and meta.get("几何测量"):
+        info.append(f"内部视觉参考（切勿向用户提及数字或“测量”字眼）：{meta['几何测量']}")
+    if note:
+        info.append(f"对方想重点问：{note}")
+    detail = "；".join(info)
+    request = (
+        "请你以一位阅历深、眼毒、说话实在的老相师口吻，面对面给对方看这张面相，篇幅精干（250至400字，2至4段），像茶馆里坐对面说话一样自然干脆。\n"
+        "只有整张图糊到五官模糊、严重遮挡或大幅侧脸时，才让对方换自然光正面照重拍。\n"
+        "严格遵循以下风格与要求：\n"
+        "1. 开门见山先给一句有画面感的“总批/断语”，直接点出这张脸的精气神、五行格局底色（金/木/水/火/土形面相中贴合的一类）和这个人的性情脾气，绝不套用千人一面的恭维套话。\n"
+        "2. 把下面的内部视觉参考和通过 get_face_section 查到的相理完全化进你自己的话里说，当成你亲眼看出来的；**严禁**在回复里出现“实测比例”“参考规则里说”“按面相分类”“这只是比喻不是你的实际经历”“这是倾向不是限制”“这不是缺点”这类生硬的 AI 免责腔或论文腔。\n"
+        "3. 紧扣这张脸最突出的 2 至 3 个真特征展开（如三停长短、额头宽窄、眉眼距离与神采、鼻梁准头、嘴唇下巴、耳廓或气色），有褒有贬、敢点出性格里容易吃亏或犯拧巴的地方，再给一两句落地实在的提点。\n"
+        "4. 被头发/眼镜/美颜盖住看不清的部位直接略过或顺嘴带过，绝不编造不存在的痣或纹路；不吓人、不下大病灾祸或宿命断言。调用 get_face_section 查阅 1 至 2 个最贴合的分节即可。"
+    )
+    if detail:
+        request = f"{request}\n{detail}"
+    stored = f"[正面照片]{('（' + note + '）') if note else ''} 请帮我看看面相。"
+    return request, stored
+
+
 def respond(history, question, send=completion, *, image_url=None, stored_question=None):
     user_index = len(history)
     if image_url:
@@ -115,6 +140,9 @@ def respond(history, question, send=completion, *, image_url=None, stored_questi
                 elif fn["name"] == "get_palm_section":
                     result = get_palm_section(args["section"])
                     sources[f"手相参考规则[{result['章节']}]"] = result["出处"]
+                elif fn["name"] == "get_face_section":
+                    result = get_face_section(args["section"])
+                    sources[f"面相参考规则[{result['章节']}]"] = result["出处"]
                 else:
                     raise ValueError("未知工具")
             except Exception as error:
@@ -136,8 +164,8 @@ def new_history():
                 "举生活例子时写清是假设，别替用户编经历。典籍短引放在白话回答之后，保留原句，"
                 "再说明它支持哪一点。用户明确想看专业推导时才展开术语和推算过程。"
                 "八字典籍问题从工具目录选1至3篇，每轮调用 get_section 读原文再解释。"
-                "手相问题或看手相照片时，用老练实在的看相老师傅口吻直接白话点透，有褒有贬、不端水、不说生硬免责套话，也绝不提及内部测量数字或“参考规则里说”；"
-                "每轮从工具目录选1至2节调用 get_palm_section 把相理自然化入话中，不下大病灾祸等吓人断语。"
+                "手相或面相问题及看相照片时，用老练实在的看相老师傅口吻直接白话点透，有褒有贬、不端水、不说生硬免责套话，也绝不提及内部测量数字或“参考规则里说”；"
+                "每轮从工具目录选1至2节调用 get_palm_section 或 get_face_section 把相理自然化入话中，不下大病灾祸等吓人断语。"
                 "周易问事请用户输入 /起卦 加所问事项。已有本地卦盘时，沿用最近一卦和所附卦爻辞，"
                 "结合所问事项逐条解释动爻，无动爻侧重本卦卦辞。解卦无需生辰，不调用八字工具。"
                 "区分逐字引文和解读。出处链接由程序附上。无依据就说明，勿断言未来事件。"}]
@@ -155,6 +183,18 @@ def answers(history, question):
         note = parts[1].strip() if len(parts) > 1 else ""
         image_url, meta = prepare_palm_image(image_path)
         prompt, stored = palm_prompt(note, meta)
+        yield respond(history, prompt, image_url=image_url, stored_question=stored)
+        return
+    if command == "/看面相":
+        if not arguments:
+            yield ("用法：/看面相 图片路径 [想问的问题]")
+            return
+        from face_vision import prepare_face_image
+        parts = arguments[0].split(maxsplit=1)
+        image_path = parts[0]
+        note = parts[1].strip() if len(parts) > 1 else ""
+        image_url, meta = prepare_face_image(image_path)
+        prompt, stored = face_prompt(note, meta)
         yield respond(history, prompt, image_url=image_url, stored_question=stored)
         return
     if command == "/起卦":
