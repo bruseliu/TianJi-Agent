@@ -79,3 +79,7 @@ export DEEPSEEK_API_KEY
   * 程序通过 `wx messages media` 拉取图片、在本地完成裁剪与比例测量后发给 `deepseek-flash` 解读，处理完成后立即删除临时原图，历史记录中不保留图片 Base64。
 * **命令行测试**：在 `chat.py` 中输入 `/看手相 /path/to/palm.jpg 事业` 或 `/看面相 /path/to/face.jpg 感情`。
 * 如通过 `DEEPSEEK_MODEL` 切换了纯文本模型，可单独设置 `DEEPSEEK_VISION_MODEL=deepseek-flash` 专供看图使用。
+
+## 许可
+
+本项目原创代码采用 [MIT License](LICENSE)。第三方依赖与上游数据来源见 [第三方项目说明](THIRD_PARTY_NOTICES.md)。
