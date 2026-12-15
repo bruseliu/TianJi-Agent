@@ -204,3 +204,37 @@ class WeChatFaceFlowTests(unittest.TestCase):
         self.assertIn("事业", self.sent[-1][1])
         stored = json.dumps(self.sessions.history("alice", 1), ensure_ascii=False)
         self.assertNotIn("base64", stored)
+
+    def test_oracle_combines_prior_face_and_palm_readings(self):
+        captured_system = []
+
+        def fake_text_answers(history, question):
+            captured_system.append(history[0]["content"])
+            history.extend([
+                {"role": "user", "content": question},
+                {"role": "assistant", "content": "已结合手相面相解卦。"},
+            ])
+            return ["已结合手相面相解卦。"]
+
+        self.sessions.respond = fake_text_answers
+        # 先做面相，再做手相
+        self.incoming(body="看面相", kind=1)
+        with patch.object(
+            wechat_bot, "prepare_face_image",
+            return_value=("data:image/jpeg;base64,F1", {"已定位人脸": True, "几何测量": ""}),
+        ):
+            self.incoming(kind=3)
+
+        self.incoming(body="看手相", kind=1)
+        with patch.object(
+            wechat_bot, "prepare_palm_image",
+            return_value=("data:image/jpeg;base64,P1", {"手别": "右手", "已定位手掌": True, "几何测量": ""}),
+        ):
+            self.incoming(kind=3)
+
+        # 再起卦要求结合前面结果
+        self.incoming(body="起卦 结合前面的手相和面相看看这次合作", kind=1)
+        self.assertTrue(captured_system)
+        self.assertIn("此前手相解读", captured_system[-1])
+        self.assertIn("此前面相解读", captured_system[-1])
+        self.assertIn("眉目清朗", captured_system[-1])

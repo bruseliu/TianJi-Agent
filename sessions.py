@@ -62,6 +62,39 @@ class Sessions:
         self.classify = classify
         self.clock = clock
 
+    def _prior_context(self, owner, question, records, *, exclude_id=None, profile=None):
+        """当用户要求结合此前手相/面相/命盘结果时，提取该用户最近一次已完成解读的文字结论。"""
+        cross_words = ("结合", "综合", "前面", "刚才", "之前", "上面", "刚刚", "一起看", "合参")
+        wants_all = any(w in question for w in cross_words)
+        wanted = []
+        if wants_all or "手相" in question:
+            wanted.append(("palm", "此前手相解读"))
+        if wants_all or "面相" in question:
+            wanted.append(("face", "此前面相解读"))
+        if not wanted and not (profile and ("八字" in question or "命盘" in question)):
+            return ""
+        parts = []
+        for kind, label in wanted:
+            rec = next((r for r in records if r["kind"] == kind and r["id"] != exclude_id), None)
+            if not rec:
+                continue
+            hist = self.history(owner, rec["id"])
+            text = next(
+                (m["content"].strip() for m in reversed(hist)
+                 if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip()),
+                "",
+            )
+            if text:
+                parts.append(f"【{label}】{text[:900]}")
+        if profile and (wants_all or "八字" in question or "命盘" in question):
+            parts.append(f"【已保存本人命盘】{profile[:400]}")
+        if not parts:
+            return ""
+        return (
+            "\n\n以下为该用户此前已完成的解读记录，请直接结合这些结论作答，不要再索要照片：\n"
+            + "\n".join(parts)
+        )
+
     def _prune_pending_palm(self):
         now = self.clock()
         for store in (self.pending_palm, self.pending_face):
@@ -261,6 +294,13 @@ class Sessions:
         history[0] = new_history()[0]
         if kind == "chart":
             history[0]["content"] += "本次排盘的当事人：" + (subject or "待确认") + "。"
+        prior = self._prior_context(
+            owner, question, records,
+            exclude_id=None if fresh else active,
+            profile=contact["profile"] if kind != "chart" else None,
+        )
+        if prior:
+            history[0]["content"] += prior
         if kind == "oracle" and fresh and not question.startswith("/起卦"):
             question = "/起卦 " + question
 
