@@ -27,8 +27,8 @@ python3.12 -m venv .venv
 ```bash
 mkdir -p .tools/agent-wechat
 ( set -eu; cd .tools/agent-wechat
-  curl -fL -o wx.download https://github.com/thisnick/agent-wechat/releases/download/v3.2.1/wx-v3.2.1-linux-x64-gnu
-  echo 'be7f8f8d0951fee773afd96c132201dc6e757654d2fd881a0ae7b501aad2b819  wx.download' | sha256sum -c -
+  curl -fL -o wx.download https://github.com/thisnick/agent-wechat/releases/download/v4.7.1/wx-v4.7.1-linux-x64-gnu
+  echo '21e793b96c0756fada40a7c8c0edfaffd6086935b466c3885681cc69f609bdb9  wx.download' | sha256sum -c -
   chmod 755 wx.download
   mv wx.download wx
 )
@@ -78,7 +78,14 @@ export DEEPSEEK_API_KEY
   * **一步引用**：先发照片，再引用该照片发送 `@天机 看手相` 或 `@天机 看面相`，即可直接解读。
   * 程序通过 `wx messages media` 拉取图片、在本地完成裁剪与比例测量后发给 `deepseek-flash` 解读，处理完成后立即删除临时原图，历史记录中不保留图片 Base64。
 * **命令行测试**：在 `chat.py` 中输入 `/看手相 /path/to/palm.jpg 事业` 或 `/看面相 /path/to/face.jpg 感情`。
+* **可选关键点模型**：将 MediaPipe 官方 `hand_landmarker.task` / `face_landmarker.task` 放入 `vendor/mediapipe/` 后，将自动启用 21 点手部与 478 点面部几何比例测量及精准裁剪（无图形界面的 Ubuntu 服务器需安装 `libegl1 libgles2`）。
 * 如通过 `DEEPSEEK_MODEL` 切换了纯文本模型，可单独设置 `DEEPSEEK_VISION_MODEL=deepseek-flash` 专供看图使用。
+
+## 免责与隐私说明
+
+* 本项目仅供技术学习与传统文化交流娱乐，所有解读结果不构成医疗、法律、投资或重大人生决策建议。
+* 微信消息收发依赖第三方工具 `agent-wechat`，使用者请自行遵守相关平台规范与当地法律法规，勿用于骚扰或违规自动化用途。
+* 看手相/看面相照片仅在当轮请求中发送至使用者自行配置的 DeepSeek API，程序本地处理完成后立即删除临时文件，历史记录与 SQLite 数据库中不保存原图数据。
 
 ## 许可
 
