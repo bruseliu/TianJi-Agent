@@ -1,5 +1,7 @@
 """三钱起卦。行序均为初爻至上爻。"""
 
+import secrets
+
 SOURCE = ("https://github.com/JinyangWang27/ichingpy/blob/"
           "4eb8c0f7ba49fcd14d062be04a1bec8ba7554139/src/ichingpy/data/iching_zh.json")
 
@@ -10,7 +12,8 @@ def cast_reading(values=None):
     except ImportError as error:
         raise ValueError("请按 README 安装起卦依赖，并使用 .venv/bin/python chat.py 启动") from error
     if values is None:
-        hexagram = Hexagram.from_three_coins()
+        # 每次抛铜钱实时取系统加密随机熵，严格按三钱法 1/8, 3/8, 3/8, 1/8 分布生成六爻。
+        hexagram = Hexagram.from_binary([sum(secrets.randbits(1) for _ in range(3)) for _ in range(6)])
     else:
         if len(values) != 6 or any(v not in (6, 7, 8, 9) for v in values):
             raise ValueError("手摇结果须从初爻到上爻输入六个数，每个为 6、7、8 或 9")
